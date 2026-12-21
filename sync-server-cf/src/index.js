@@ -11,11 +11,11 @@ const USERNAME_RE = /^[a-z0-9._@-]{3,64}$/;
 // easily exhausted on shared/NAT/VPN IPs). Bump version + apkUrl + notes on
 // EVERY release, in the same commit flow that publishes the GitHub release.
 const UPDATE_MANIFEST = {
-  version: "0.9.5",
+  version: "0.9.6",
   apkUrl:
-    "https://github.com/ssamirIslam/account-manager-bangla/releases/download/v0.9.5/Multiple-Muse-Account-v0.9.5.apk",
+    "https://github.com/ssamirIslam/account-manager-bangla/releases/download/v0.9.6/Multiple-Muse-Account-v0.9.6.apk",
   notes:
-    "Fixed: leaving a Muse account now always returns to a working account list (blank/dead screen bug). Build by Samir.",
+    "Login fixes: VPN off now truly direct (stale proxy cleared), fresh login page, Reset login option per account. Build by Samir.",
 };
 
 const CORS_HEADERS = {
