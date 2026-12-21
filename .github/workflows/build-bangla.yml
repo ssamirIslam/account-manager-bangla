@@ -1,0 +1,83 @@
+name: Build Bangla Windows PC
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+
+jobs:
+  windows-bangla:
+    name: Windows x64 (Bangla)
+    runs-on: windows-2025
+    timeout-minutes: 70
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Checkout upstream app (v0.9.0)
+        uses: actions/checkout@v7
+        with:
+          repository: ldjx7/multi-agent-account-manager
+          ref: v0.9.0
+          path: app
+          persist-credentials: false
+
+      - name: Apply Bangla patch
+        shell: bash
+        run: |
+          cat bangla.patch.gz.b64.1 bangla.patch.gz.b64.2 | base64 -d | gzip -d > bangla.patch
+          cd app
+          git apply ../bangla.patch
+          ls src/locales/bn.ts
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ./app/src-tauri -> target
+
+      - name: Install frontend dependencies
+        working-directory: app
+        run: npm ci
+
+      - name: Fetch sing-box sidecar binary
+        working-directory: app
+        run: node scripts/fetch-sing-box.mjs --targets x86_64-pc-windows-msvc
+
+      - name: Build NSIS installer
+        working-directory: app
+        run: npm run tauri -- build --target x86_64-pc-windows-msvc --bundles nsis --config src-tauri/tauri.desktop.conf.json --ci
+
+      - name: Upload setup.exe artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-bangla-setup
+          path: app/src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*-setup.exe
+          if-no-files-found: error
+
+      - name: Publish setup.exe to Releases (bangla-pc)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          exe=$(ls app/src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*-setup.exe | head -n 1)
+          echo "Installer: $exe"
+          if gh release view bangla-pc --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload bangla-pc "$exe" --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create bangla-pc "$exe" --repo "$GITHUB_REPOSITORY" \
+              --title "Bangla PC version (Windows setup.exe)" \
+              --notes "Bangla Muse multi-account app for Windows. Download the *-setup.exe file below and install. If SmartScreen warns, click More info -> Run anyway."
+          fi
