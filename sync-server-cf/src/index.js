@@ -11,11 +11,11 @@ const USERNAME_RE = /^[a-z0-9._@-]{3,64}$/;
 // easily exhausted on shared/NAT/VPN IPs). Bump version + apkUrl + notes on
 // EVERY release, in the same commit flow that publishes the GitHub release.
 const UPDATE_MANIFEST = {
-  version: "0.9.7",
+  version: "0.9.8",
   apkUrl:
-    "https://github.com/ssamirIslam/account-manager-bangla/releases/download/v0.9.7/Multiple-Muse-Account-v0.9.7.apk",
+    "https://github.com/ssamirIslam/account-manager-bangla/releases/download/v0.9.8/Multiple-Muse-Account-v0.9.8.apk",
   notes:
-    "Fixed background band, language toggle overlap, rename modal alignment, colour board colours/overflow; VPN tab layout restored with Check IP at bottom. Build by Samir.",
+    "Screenshot-checked fixes: full background, colour board, refresh, rename page, settings, instant resume. Build by Samir.",
 };
 
 const CORS_HEADERS = {
