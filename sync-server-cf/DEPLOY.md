@@ -36,3 +36,10 @@ Optional stronger guard before step 2: `npx wrangler secret put INVITE_CODE`
 - Free tier (2026-12): 100k Worker + 100k DO requests/day, 5 GB DO SQLite total,
   5M rows read / 100k rows written per day. Far above single-user sync.
 - No login rate-limiting in code: use a long master password.
+
+## Update manifest (GET /update)
+Serves the in-app update manifest `{version, apkUrl, notes}` from
+`UPDATE_MANIFEST` in `src/index.js`. The app checks this first so update
+checks never depend on api.github.com rate limits. Bump it on every app
+release and commit; Workers Builds redeploys automatically. Verify:
+`curl https://multiple-muse-sync.museappserver.workers.dev/update`

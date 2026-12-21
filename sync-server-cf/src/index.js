@@ -6,6 +6,18 @@ const MAX_EVENT_CIPHERTEXT_BYTES = 2 * 1024 * 1024;
 const SHA256_HEX_RE = /^[a-f0-9]{64}$/;
 const USERNAME_RE = /^[a-z0-9._@-]{3,64}$/;
 
+// In-app update manifest (GET /update). The app checks this FIRST so update
+// checks never depend on api.github.com (60 req/hour/IP unauthenticated,
+// easily exhausted on shared/NAT/VPN IPs). Bump version + apkUrl + notes on
+// EVERY release, in the same commit flow that publishes the GitHub release.
+const UPDATE_MANIFEST = {
+  version: "0.9.4",
+  apkUrl:
+    "https://github.com/ssamirIslam/account-manager-bangla/releases/download/v0.9.4/Multiple-Muse-Account-v0.9.4.apk",
+  notes:
+    "Update check fixed: app now checks this server first, so updates work inside the app. Master username/password sync, unlimited accounts, theme/settings, SAMIR splash, IP card. Build by Samir.",
+};
+
 const CORS_HEADERS = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, HEAD, OPTIONS",
@@ -432,6 +444,10 @@ export class SyncHubDO {
     const path = url.pathname.replace(/\/+$/, "") || "/";
     const method = request.method.toUpperCase();
     const cfg = this.getConfig();
+
+    if (path === "/update" && (method === "GET" || method === "HEAD")) {
+      return jsonResp(200, UPDATE_MANIFEST);
+    }
 
     if (path === "/health" && method === "GET") {
       const row = this.sql.exec("SELECT EXISTS(SELECT 1 FROM users LIMIT 1) AS has_users").toArray()[0];
