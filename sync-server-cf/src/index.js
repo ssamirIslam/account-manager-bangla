@@ -15,7 +15,7 @@ const UPDATE_MANIFEST = {
   apkUrl:
     "https://github.com/ssamirIslam/account-manager-bangla/releases/download/v0.9.9/Multiple-Muse-Account-v0.9.9.apk",
   notes:
-    "Colour board fixed with stylesheet colours. Build by Samir.",
+    "Colour board fixed, VPN auto-reconnect when server dies, account page stays on error. Build by Samir.",
 };
 
 const CORS_HEADERS = {
