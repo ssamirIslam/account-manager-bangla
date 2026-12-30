@@ -11,13 +11,12 @@ const USERNAME_RE = /^[a-z0-9._@-]{3,64}$/;
 // easily exhausted on shared/NAT/VPN IPs). Bump version + apkUrl + notes on
 // EVERY release, in the same commit flow that publishes the GitHub release.
 const UPDATE_MANIFEST = {
-  version: "0.10.0",
+  version: "0.10.1",
   apkUrl:
-    "https://github.com/ssamirIslam/account-manager-bangla/releases/download/v0.10.0/Multiple-Muse-Account-v0.10.0.apk",
-  notes:
-    "Blue cyber splash and UI updates. Build by Samir.",
+    "https://github.com/ssamirIslam/account-manager-bangla/releases/download/v0.10.1/Multiple-Muse-Account-v0.10.1.apk",
+  pcUrl: "https://github.com/ssamirIslam/account-manager-bangla/releases/download/v0.10.1/Multiple-Muse-Account-v0.10.1-setup.exe", notes:
+    "Multiple Muse Account v0.10.1 update. Build by Samir.",
 };
-
 const CORS_HEADERS = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, HEAD, OPTIONS",
