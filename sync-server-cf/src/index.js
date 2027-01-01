@@ -11,13 +11,13 @@ const USERNAME_RE = /^[a-z0-9._@-]{3,64}$/;
 // easily exhausted on shared/NAT/VPN IPs). Bump version + apkUrl + notes on
 // EVERY release, in the same commit flow that publishes the GitHub release.
 const UPDATE_MANIFEST = {
-  version: "0.10.10",
+  version: "0.10.11",
   apkUrl:
-    "https://github.com/ssamirIslam/account-manager-bangla/releases/download/v0.10.10/Multiple-Muse-Account-v0.10.10.apk",
+    "https://github.com/ssamirIslam/account-manager-bangla/releases/download/v0.10.11/Multiple-Muse-Account-v0.10.11.apk",
   pcUrl:
-    "https://github.com/ssamirIslam/account-manager-bangla/releases/download/v0.10.10/Multiple.Muse.Account_0.10.10_x64-setup.exe",
+    "https://github.com/ssamirIslam/account-manager-bangla/releases/download/v0.10.11/Multiple.Muse.Account_0.10.11_x64-setup.exe",
   notes:
-    "New master account empty/separate, logout fresh, code hidden, toast/overlap fix. Build by Samir.",
+    "Code system removed, strict master isolation. Build by Samir.",
 };
 
 const CORS_HEADERS = {
@@ -276,15 +276,13 @@ export class SyncHubDO {
         PRIMARY KEY(user_id, sha256, chunk_index)
       );
     `);
-    // Mother-device migration: role per device, login code per user.
+    // Mother-device migration: role per device. (Login code system
+    // removed v0.10.11; old login_code columns, if present, are unused.)
     const devCols = this.sql.exec("PRAGMA table_info(devices)").toArray().map(r=>String(r.name));
     if (!devCols.includes("role")) this.sql.exec("ALTER TABLE devices ADD COLUMN role TEXT NOT NULL DEFAULT 'medium'");
     if (!devCols.includes("approved")) this.sql.exec("ALTER TABLE devices ADD COLUMN approved INTEGER NOT NULL DEFAULT 1");
-    const userCols = this.sql.exec("PRAGMA table_info(users)").toArray().map(r=>String(r.name));
-    if (!userCols.includes("login_code")) this.sql.exec("ALTER TABLE users ADD COLUMN login_code TEXT");
-    if (!userCols.includes("login_code_expires_ms")) this.sql.exec("ALTER TABLE users ADD COLUMN login_code_expires_ms INTEGER NOT NULL DEFAULT 0");
     // Existing users: earliest device = mother (creator), others medium
-    // but approved (preserve access; code required only for NEW logins).
+    // but approved (preserve access).
     const users = this.sql.exec("SELECT id FROM users").toArray();
     for (const u of users) {
       const hasMother = this.sql.exec("SELECT id FROM devices WHERE user_id=? AND role IN ('mother','full') LIMIT 1", u.id).toArray();
@@ -572,32 +570,17 @@ export class SyncHubDO {
         return jsonError(401, "invalid_credentials", "用户名或密码错误");
       }
       const userId = String(user.id);
-      // Mother system: known approved device logs in directly; a NEW
-      // device must enter the code shown in mother Settings.
+      // Username/password only (code system removed v0.10.11). Known
+      // device keeps its role; a NEW device gets medium by default
+      // (creator device is mother; mother/full can grant full later).
+      // Recovery: if NO mother/full device exists for this user, this
+      // correct-password login becomes mother so owner is never locked out.
       const reqDev = typeof body.deviceId==="string" ? body.deviceId.trim() : "";
       const known = reqDev ? this.sql.exec("SELECT id, role, approved FROM devices WHERE id=? AND user_id=?", reqDev, userId).toArray() : [];
       let role = known.length ? String(known[0].role||"medium") : "medium";
       if (known.length===0) {
-        const codeRow = this.sql.exec("SELECT login_code, login_code_expires_ms FROM users WHERE id=?", userId).toArray()[0];
-        const provided = typeof body.code==="string" ? body.code.trim() : "";
-        const valid = provided && codeRow?.login_code && provided===String(codeRow.login_code) && Number(codeRow.login_code_expires_ms||0) > Date.now();
-        if (!valid) {
-          // Recovery: if NO mother/full device exists for this user
-          // (e.g. old logout deleted the mother row), a code can never
-          // be issued and the owner is locked out forever. Correct
-          // password + no mother anywhere => this device becomes the
-          // new mother. While any mother/full device exists, a new
-          // device still must have the code.
-          const anyFull = this.sql.exec("SELECT id FROM devices WHERE user_id=? AND role IN ('mother','full') LIMIT 1", userId).toArray();
-          if (anyFull.length===0) {
-            role = "mother";
-          } else {
-            return jsonError(403,"code_required","New device: mother device Settings theke code niye boshao");
-          }
-        } else {
-          // one-time code
-          this.sql.exec("UPDATE users SET login_code=NULL, login_code_expires_ms=0 WHERE id=?", userId);
-        }
+        const anyFull = this.sql.exec("SELECT id FROM devices WHERE user_id=? AND role IN ('mother','full') LIMIT 1", userId).toArray();
+        if (anyFull.length===0) role = "mother";
       } else if (Number(known[0].approved||0)!==1) {
         return jsonError(403,"device_not_approved","Device approved na");
       }
@@ -621,21 +604,6 @@ export class SyncHubDO {
       const auth = await this.authenticate(request, url);
       if (auth.err) return auth.err;
       return jsonResp(200, { username: auth.username, deviceId: auth.deviceId, role: auth.role });
-    }
-
-    if (path === "/v1/auth/login-code" && method === "GET") {
-      const auth = await this.authenticate(request, url);
-      if (auth.err) return auth.err;
-      const denied = this.requireFull(auth); if (denied) return denied;
-      const row = this.sql.exec("SELECT login_code, login_code_expires_ms FROM users WHERE id=?", auth.userId).toArray()[0];
-      let code = row?.login_code ? String(row.login_code) : "";
-      let exp = Number(row?.login_code_expires_ms||0);
-      if (!code || exp <= Date.now()) {
-        code = String(Math.floor(100000 + Math.random()*900000));
-        exp = Date.now() + 15*60*1000;
-        this.sql.exec("UPDATE users SET login_code=?, login_code_expires_ms=? WHERE id=?", code, exp, auth.userId);
-      }
-      return jsonResp(200, { code, expiresAtMs: exp });
     }
 
     if (path === "/v1/auth/change-password" && method === "POST") {
@@ -733,9 +701,8 @@ export class SyncHubDO {
       if (auth.err) return auth.err;
       // Logout invalidates ONLY the token. The device row (role +
       // approved = trusted device) MUST survive: deleting it made the
-      // mother device "new" on re-login, demanding a code nobody could
-      // issue (lockout). Same deviceId re-login needs no code; a truly
-      // new unknown device still does.
+      // mother device "new" on re-login and lose its role. Same
+      // deviceId re-login keeps mother/full role.
       this.sql.exec("UPDATE devices SET token_hash = '' WHERE id = ? AND user_id = ?", auth.deviceId, auth.userId);
       this.disconnectDevice(auth.deviceId);
       return jsonResp(200, { ok: true });
