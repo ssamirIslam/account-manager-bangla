@@ -11,12 +11,15 @@ const USERNAME_RE = /^[a-z0-9._@-]{3,64}$/;
 // easily exhausted on shared/NAT/VPN IPs). Bump version + apkUrl + notes on
 // EVERY release, in the same commit flow that publishes the GitHub release.
 const UPDATE_MANIFEST = {
-  version: "0.10.6",
+  version: "0.10.7",
   apkUrl:
-    "https://github.com/ssamirIslam/account-manager-bangla/releases/download/v0.10.6/Multiple-Muse-Account-v0.10.6.apk",
-  pcUrl: "https://github.com/ssamirIslam/account-manager-bangla/releases/download/v0.10.6/Multiple.Muse.Account_0.10.6_x64-setup.exe", notes:
-    "Layout limit logout speed refresh Build by Samir.",
+    "https://github.com/ssamirIslam/account-manager-bangla/releases/download/v0.10.7/Multiple-Muse-Account-v0.10.7.apk",
+  pcUrl:
+    "https://github.com/ssamirIslam/account-manager-bangla/releases/download/v0.10.7/Multiple.Muse.Account_0.10.7_x64-setup.exe",
+  notes:
+    "Header icons, bottom icon row, account loading, limit bar, email, note and logout fixes. Build by Samir.",
 };
+
 const CORS_HEADERS = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, HEAD, OPTIONS",
@@ -273,8 +276,28 @@ export class SyncHubDO {
         PRIMARY KEY(user_id, sha256, chunk_index)
       );
     `);
+    // Mother-device migration: role per device, login code per user.
+    const devCols = this.sql.exec("PRAGMA table_info(devices)").toArray().map(r=>String(r.name));
+    if (!devCols.includes("role")) this.sql.exec("ALTER TABLE devices ADD COLUMN role TEXT NOT NULL DEFAULT 'medium'");
+    if (!devCols.includes("approved")) this.sql.exec("ALTER TABLE devices ADD COLUMN approved INTEGER NOT NULL DEFAULT 1");
+    const userCols = this.sql.exec("PRAGMA table_info(users)").toArray().map(r=>String(r.name));
+    if (!userCols.includes("login_code")) this.sql.exec("ALTER TABLE users ADD COLUMN login_code TEXT");
+    if (!userCols.includes("login_code_expires_ms")) this.sql.exec("ALTER TABLE users ADD COLUMN login_code_expires_ms INTEGER NOT NULL DEFAULT 0");
+    // Existing users: earliest device = mother (creator), others medium
+    // but approved (preserve access; code required only for NEW logins).
+    const users = this.sql.exec("SELECT id FROM users").toArray();
+    for (const u of users) {
+      const hasMother = this.sql.exec("SELECT id FROM devices WHERE user_id=? AND role IN ('mother','full') LIMIT 1", u.id).toArray();
+      if (hasMother.length===0) {
+        const first = this.sql.exec("SELECT id FROM devices WHERE user_id=? ORDER BY created_at_ms ASC LIMIT 1", u.id).toArray();
+        if (first.length) this.sql.exec("UPDATE devices SET role='mother', approved=1 WHERE id=?", first[0].id);
+      }
+    }
     this.schemaReady = true;
   }
+
+  isFullRole(role){ return role==="mother"||role==="full"; }
+  requireFull(auth){ return this.isFullRole(auth.role) ? null : jsonError(403,"medium_forbidden","Medium device: ei option nai. Mother device theke hobe."); }
 
   getConfig() {
     const allowRegister = parseRegisterMode(this.env.ALLOW_REGISTER);
@@ -296,7 +319,7 @@ export class SyncHubDO {
     const tokenHash = await sha256HexText(token);
     const rows = this.sql
       .exec(
-        `SELECT d.id AS device_id, d.user_id AS user_id, u.username AS username
+        `SELECT d.id AS device_id, d.user_id AS user_id, d.role AS role, d.approved AS approved, u.username AS username
          FROM devices d
          JOIN users u ON u.id = d.user_id
          WHERE d.token_hash = ?`,
@@ -308,14 +331,16 @@ export class SyncHubDO {
     }
     const row = rows[0];
     this.sql.exec("UPDATE devices SET last_seen_ms = ? WHERE id = ?", Date.now(), row.device_id);
+    if (Number(row.approved||0) !== 1) return { err: jsonError(403,"device_not_approved","Device approved na") };
     return {
       userId: String(row.user_id),
       username: String(row.username),
       deviceId: String(row.device_id),
+      role: String(row.role||"medium"),
     };
   }
 
-  async createDeviceSession(userId, deviceName, platform, requestedDeviceId) {
+  async createDeviceSession(userId, deviceName, platform, requestedDeviceId, role) {
     const token = generateAccessToken();
     const tokenHash = await sha256HexText(token);
     const cleanName =
@@ -344,7 +369,8 @@ export class SyncHubDO {
           validReqId,
           userId
         );
-        return { deviceId: validReqId, token };
+        const rrow=this.sql.exec("SELECT role FROM devices WHERE id=?",validReqId).toArray()[0];
+        return { deviceId: validReqId, token, role: String(rrow?.role||"medium") };
       }
     }
 
@@ -374,16 +400,17 @@ export class SyncHubDO {
     }
 
     this.sql.exec(
-      "INSERT INTO devices (id, user_id, name, platform, token_hash, created_at_ms, last_seen_ms) VALUES (?, ?, ?, ?, ?, ?, ?)",
+      "INSERT INTO devices (id, user_id, name, platform, token_hash, created_at_ms, last_seen_ms, role, approved) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)",
       deviceId,
       userId,
       cleanName,
       cleanPlatform,
       tokenHash,
       ts,
-      ts
+      ts,
+      role||"medium"
     );
-    return { deviceId, token };
+    return { deviceId, token, role: role||"medium" };
   }
 
   broadcastUser(userId, excludeDeviceId, payloadText) {
@@ -512,13 +539,15 @@ export class SyncHubDO {
         userId,
         body.deviceName,
         body.platform,
-        body.deviceId
+        body.deviceId,
+        "mother"
       );
       return jsonResp(200, {
         userId,
         username: normUser.username,
         deviceId: session.deviceId,
         accessToken: session.token,
+        role: "mother",
       });
     }
 
@@ -543,26 +572,96 @@ export class SyncHubDO {
         return jsonError(401, "invalid_credentials", "用户名或密码错误");
       }
       const userId = String(user.id);
+      // Mother system: known approved device logs in directly; a NEW
+      // device must enter the code shown in mother Settings.
+      const reqDev = typeof body.deviceId==="string" ? body.deviceId.trim() : "";
+      const known = reqDev ? this.sql.exec("SELECT id, role, approved FROM devices WHERE id=? AND user_id=?", reqDev, userId).toArray() : [];
+      let role = known.length ? String(known[0].role||"medium") : "medium";
+      if (known.length===0) {
+        const codeRow = this.sql.exec("SELECT login_code, login_code_expires_ms FROM users WHERE id=?", userId).toArray()[0];
+        const provided = typeof body.code==="string" ? body.code.trim() : "";
+        const valid = provided && codeRow?.login_code && provided===String(codeRow.login_code) && Number(codeRow.login_code_expires_ms||0) > Date.now();
+        if (!valid) return jsonError(403,"code_required","New device: mother device Settings theke code niye boshao");
+        // one-time code
+        this.sql.exec("UPDATE users SET login_code=NULL, login_code_expires_ms=0 WHERE id=?", userId);
+      } else if (Number(known[0].approved||0)!==1) {
+        return jsonError(403,"device_not_approved","Device approved na");
+      }
       const session = await this.createDeviceSession(
         userId,
         body.deviceName,
         body.platform,
-        body.deviceId
+        body.deviceId,
+        role
       );
       return jsonResp(200, {
         userId,
         username: normUser.username,
         deviceId: session.deviceId,
         accessToken: session.token,
+        role: session.role||role,
       });
+    }
+
+    if (path === "/v1/auth/me" && method === "GET") {
+      const auth = await this.authenticate(request, url);
+      if (auth.err) return auth.err;
+      return jsonResp(200, { username: auth.username, deviceId: auth.deviceId, role: auth.role });
+    }
+
+    if (path === "/v1/auth/login-code" && method === "GET") {
+      const auth = await this.authenticate(request, url);
+      if (auth.err) return auth.err;
+      const denied = this.requireFull(auth); if (denied) return denied;
+      const row = this.sql.exec("SELECT login_code, login_code_expires_ms FROM users WHERE id=?", auth.userId).toArray()[0];
+      let code = row?.login_code ? String(row.login_code) : "";
+      let exp = Number(row?.login_code_expires_ms||0);
+      if (!code || exp <= Date.now()) {
+        code = String(Math.floor(100000 + Math.random()*900000));
+        exp = Date.now() + 15*60*1000;
+        this.sql.exec("UPDATE users SET login_code=?, login_code_expires_ms=? WHERE id=?", code, exp, auth.userId);
+      }
+      return jsonResp(200, { code, expiresAtMs: exp });
+    }
+
+    if (path === "/v1/auth/change-password" && method === "POST") {
+      const auth = await this.authenticate(request, url);
+      if (auth.err) return auth.err;
+      const denied = this.requireFull(auth); if (denied) return denied;
+      const parsed = await readJsonBody(request, 16*1024);
+      if (parsed.err) return parsed.err;
+      const validPwd = validatePasswordInput(parsed.data.newPassword);
+      if (validPwd.err) return validPwd.err;
+      const hash = await hashPassword(validPwd.password);
+      this.sql.exec("UPDATE users SET password_hash=? WHERE id=?", hash, auth.userId);
+      return jsonResp(200, { ok: true });
+    }
+
+    if (path === "/v1/auth/account" && method === "DELETE") {
+      const auth = await this.authenticate(request, url);
+      if (auth.err) return auth.err;
+      const denied = this.requireFull(auth); if (denied) return denied;
+      const devs = this.sql.exec("SELECT id FROM devices WHERE user_id=?", auth.userId).toArray();
+      for (const d of devs) this.disconnectDevice(String(d.id));
+      this.ctx.storage.transactionSync(() => {
+        this.sql.exec("DELETE FROM snapshot_chunks WHERE user_id=?", auth.userId);
+        this.sql.exec("DELETE FROM snapshots WHERE user_id=?", auth.userId);
+        this.sql.exec("DELETE FROM events WHERE user_id=?", auth.userId);
+        this.sql.exec("DELETE FROM blob_chunks WHERE user_id=?", auth.userId);
+        this.sql.exec("DELETE FROM blobs WHERE user_id=?", auth.userId);
+        this.sql.exec("DELETE FROM devices WHERE user_id=?", auth.userId);
+        this.sql.exec("DELETE FROM users WHERE id=?", auth.userId);
+      });
+      return jsonResp(200, { ok: true });
     }
 
     if (path === "/v1/auth/devices" && method === "GET") {
       const auth = await this.authenticate(request, url);
       if (auth.err) return auth.err;
+      const denied = this.requireFull(auth); if (denied) return denied;
       const rows = this.sql
         .exec(
-          "SELECT id, name, platform, created_at_ms, last_seen_ms FROM devices WHERE user_id = ? ORDER BY last_seen_ms DESC",
+          "SELECT id, name, platform, created_at_ms, last_seen_ms, role FROM devices WHERE user_id = ? ORDER BY last_seen_ms DESC",
           auth.userId
         )
         .toArray();
@@ -575,13 +674,31 @@ export class SyncHubDO {
           createdAtMs: Number(r.created_at_ms),
           lastSeenMs: Number(r.last_seen_ms),
           current: String(r.id) === auth.deviceId,
+          role: String(r.role||"medium"),
         })),
       });
+    }
+
+    if (path.startsWith("/v1/auth/devices/") && path.endsWith("/role") && method === "POST") {
+      const auth = await this.authenticate(request, url);
+      if (auth.err) return auth.err;
+      const denied = this.requireFull(auth); if (denied) return denied;
+      const targetId = decodeURIComponent(path.slice("/v1/auth/devices/".length, -"/role".length)).trim();
+      const parsed = await readJsonBody(request, 16*1024);
+      if (parsed.err) return parsed.err;
+      const newRole = parsed.data.role === "full" ? "full" : parsed.data.role === "medium" ? "medium" : "";
+      if (!newRole) return jsonError(400,"invalid_role","role full/medium hobe");
+      const existing = this.sql.exec("SELECT id, role FROM devices WHERE id=? AND user_id=?", targetId, auth.userId).toArray();
+      if (!existing.length) return jsonError(404,"device_not_found","Device pawa jay nai");
+      if (String(existing[0].role)==="mother") return jsonError(403,"mother_locked","Mother device change hobe na");
+      this.sql.exec("UPDATE devices SET role=?, approved=1 WHERE id=? AND user_id=?", newRole, targetId, auth.userId);
+      return jsonResp(200, { ok: true, deviceId: targetId, role: newRole });
     }
 
     if (path.startsWith("/v1/auth/devices/") && method === "DELETE") {
       const auth = await this.authenticate(request, url);
       if (auth.err) return auth.err;
+      const denied = this.requireFull(auth); if (denied) return denied;
       const targetId = decodeURIComponent(path.slice("/v1/auth/devices/".length)).trim();
       if (!targetId) {
         return jsonError(404, "device_not_found", "未找到目标设备");
@@ -600,6 +717,7 @@ export class SyncHubDO {
     if (path === "/v1/auth/logout" && method === "POST") {
       const auth = await this.authenticate(request, url);
       if (auth.err) return auth.err;
+      const denied = this.requireFull(auth); if (denied) return denied;
       this.sql.exec("DELETE FROM devices WHERE id = ? AND user_id = ?", auth.deviceId, auth.userId);
       this.disconnectDevice(auth.deviceId);
       return jsonResp(200, { ok: true });
