@@ -11,13 +11,13 @@ const USERNAME_RE = /^[a-z0-9._@-]{3,64}$/;
 // easily exhausted on shared/NAT/VPN IPs). Bump version + apkUrl + notes on
 // EVERY release, in the same commit flow that publishes the GitHub release.
 const UPDATE_MANIFEST = {
-  version: "0.10.7",
+  version: "0.10.8",
   apkUrl:
-    "https://github.com/ssamirIslam/account-manager-bangla/releases/download/v0.10.7/Multiple-Muse-Account-v0.10.7.apk",
+    "https://github.com/ssamirIslam/account-manager-bangla/releases/download/v0.10.8/Multiple-Muse-Account-v0.10.8.apk",
   pcUrl:
-    "https://github.com/ssamirIslam/account-manager-bangla/releases/download/v0.10.7/Multiple.Muse.Account_0.10.7_x64-setup.exe",
+    "https://github.com/ssamirIslam/account-manager-bangla/releases/download/v0.10.8/Multiple.Muse.Account_0.10.8_x64-setup.exe",
   notes:
-    "Header icons, bottom icon row, account loading, limit bar, email, note and logout fixes. Build by Samir.",
+    "PC button fix, medium logout, Open badge on card only. Build by Samir.",
 };
 
 const CORS_HEADERS = {
@@ -717,7 +717,7 @@ export class SyncHubDO {
     if (path === "/v1/auth/logout" && method === "POST") {
       const auth = await this.authenticate(request, url);
       if (auth.err) return auth.err;
-      const denied = this.requireFull(auth); if (denied) return denied;
+      // Medium may logout own device (only own device row deleted).
       this.sql.exec("DELETE FROM devices WHERE id = ? AND user_id = ?", auth.deviceId, auth.userId);
       this.disconnectDevice(auth.deviceId);
       return jsonResp(200, { ok: true });
